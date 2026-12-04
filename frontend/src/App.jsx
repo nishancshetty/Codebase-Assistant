@@ -11,7 +11,6 @@ import {
   GitHubMarkIcon,
   HelpIcon,
   SettingsIcon,
-  SparkleIcon,
   FlaskEvalIcon,
   CheckIcon,
 } from './components/Icons'
@@ -238,17 +237,6 @@ export default function App() {
                   <span className="idle-inline">Idle</span>
                 )}
               </div>
-            </div>
-          </div>
-
-          {/* Dark Promo Card */}
-          <div className="promo-card">
-            <div className="promo-icon">
-              <SparkleIcon size={15} />
-            </div>
-            <div className="promo-title">Structure-aware search</div>
-            <div className="promo-desc">
-              Functions and classes stay intact for more accurate answers.
             </div>
           </div>
         </aside>
