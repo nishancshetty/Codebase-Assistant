@@ -123,19 +123,46 @@ public class IngestionService {
     // ── Internal ─────────────────────────────────────────────────────────────
 
     private void cloneRepo(String url, String branch, Path dest) throws IOException, InterruptedException {
-        ProcessBuilder pb;
-        if (Files.exists(dest)) {
-            pb = new ProcessBuilder("git", "-C", dest.toString(), "pull", "--ff-only");
-        } else {
-            pb = new ProcessBuilder("git", "clone", "--depth", "1", "--branch", branch, url, dest.toString());
+        if (Files.exists(dest) && Files.exists(dest.resolve(".git"))) {
+            ProcessBuilder pullPb = new ProcessBuilder("git", "-C", dest.toString(), "pull", "--ff-only");
+            pullPb.redirectErrorStream(true);
+            Process pullProc = pullPb.start();
+            if (pullProc.waitFor() == 0) {
+                return;
+            }
+            deleteDirectory(dest);
+        } else if (Files.exists(dest)) {
+            deleteDirectory(dest);
         }
+
+        if (dest.getParent() != null) {
+            Files.createDirectories(dest.getParent());
+        }
+        ProcessBuilder pb = new ProcessBuilder("git", "clone", "--depth", "1", "--branch", branch, url, dest.toString());
         pb.redirectErrorStream(true);
         Process p = pb.start();
         int exit = p.waitFor();
         if (exit != 0) {
             String out = new String(p.getInputStream().readAllBytes());
+            deleteDirectory(dest);
             throw new IOException("git failed (exit " + exit + "): " + out);
         }
+    }
+
+    private void deleteDirectory(Path dir) throws IOException {
+        if (!Files.exists(dir)) return;
+        Files.walkFileTree(dir, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                Files.deleteIfExists(file);
+                return FileVisitResult.CONTINUE;
+            }
+            @Override
+            public FileVisitResult postVisitDirectory(Path d, IOException exc) throws IOException {
+                Files.deleteIfExists(d);
+                return FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     private List<Path> collectFiles(Path root) throws IOException {

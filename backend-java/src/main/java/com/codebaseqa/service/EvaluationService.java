@@ -25,22 +25,36 @@ public class EvaluationService {
 
     private final QaService qaService;
     private final RepoStateService repoState;
+    private final VectorStoreService vectorStore;
     private final ObjectMapper objectMapper;
 
     @org.springframework.beans.factory.annotation.Autowired
-    public EvaluationService(QaService qaService, RepoStateService repoState, ObjectMapper objectMapper) {
+    public EvaluationService(QaService qaService, RepoStateService repoState,
+                             VectorStoreService vectorStore, ObjectMapper objectMapper) {
         this.qaService = qaService;
         this.repoState = repoState;
+        this.vectorStore = vectorStore;
         this.objectMapper = objectMapper;
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
 
     public Map<String, Object> runEvaluation(String repoId) throws Exception {
-        Map<String, Object> status = repoState.getStatus(repoId)
-                .orElseThrow(() -> new IllegalArgumentException("Repo '" + repoId + "' not found."));
-        if (!"ready".equals(status.get("status"))) {
-            throw new IllegalArgumentException("Repo '" + repoId + "' is not ready.");
+        Optional<Map<String, Object>> statusOpt = repoState.getStatus(repoId);
+        if (statusOpt.isPresent()) {
+            if (!"ready".equals(statusOpt.get().get("status"))) {
+                throw new IllegalArgumentException("Repo '" + repoId + "' is not ready.");
+            }
+        } else {
+            String existing = vectorStore.findCollectionId(repoId);
+            if (existing == null) {
+                throw new IllegalArgumentException("Repo '" + repoId + "' not found.");
+            }
+            repoState.setStatus(repoId, Map.of(
+                    "status", "ready",
+                    "repo_id", repoId,
+                    "collection_id", existing
+            ));
         }
 
         List<Map<String, Object>> suite = loadSuite(repoId);

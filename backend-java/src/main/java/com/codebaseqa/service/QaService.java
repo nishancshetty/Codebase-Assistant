@@ -68,15 +68,7 @@ public class QaService {
     // ── Public API ────────────────────────────────────────────────────────────
 
     public Map<String, Object> askQuestion(String repoId, String question, int topK) {
-        Map<String, Object> status = repoState.getStatus(repoId)
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "Repo '" + repoId + "' is not ingested yet. Please POST /api/ingest first."));
-
-        if (!"ready".equals(status.get("status"))) {
-            throw new IllegalArgumentException("Repo '" + repoId + "' is still being processed.");
-        }
-
-        String collectionId = (String) status.get("collection_id");
+        String collectionId = resolveCollectionId(repoId);
 
         // 1. Embed question
         float[] qEmbedding = embedder.embedQuery(question);
@@ -110,6 +102,28 @@ public class QaService {
                 "answer",    answer,
                 "citations", citations
         );
+    }
+
+    private String resolveCollectionId(String repoId) {
+        Optional<Map<String, Object>> statusOpt = repoState.getStatus(repoId);
+        if (statusOpt.isPresent()) {
+            Map<String, Object> status = statusOpt.get();
+            if (!"ready".equals(status.get("status"))) {
+                throw new IllegalArgumentException("Repo '" + repoId + "' is still being processed.");
+            }
+            return (String) status.get("collection_id");
+        }
+        String existing = vectorStore.findCollectionId(repoId);
+        if (existing != null) {
+            repoState.setStatus(repoId, Map.of(
+                    "status", "ready",
+                    "repo_id", repoId,
+                    "collection_id", existing
+            ));
+            return existing;
+        }
+        throw new IllegalArgumentException(
+                "Repo '" + repoId + "' is not ingested yet. Please POST /api/ingest first.");
     }
 
     // ── Context builder ───────────────────────────────────────────────────────
@@ -171,6 +185,10 @@ public class QaService {
                     .header("Content-Type", "application/json")
                     .bodyValue(body.toString())
                     .retrieve()
+                    .onStatus(status -> status.isError(), clientResp ->
+                            clientResp.bodyToMono(String.class).defaultIfEmpty("")
+                                    .map(errBody -> new RuntimeException(
+                                            "Ollama HTTP " + clientResp.statusCode().value() + ": " + errBody)))
                     .bodyToMono(String.class)
                     .block();
 

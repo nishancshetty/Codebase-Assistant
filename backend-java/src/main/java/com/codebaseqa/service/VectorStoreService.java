@@ -51,6 +51,11 @@ public class VectorStoreService {
 
     // ── Public API ────────────────────────────────────────────────────────────
 
+    /** Find an existing collection UUID for this repo, or null if not ingested yet. */
+    public String findCollectionId(String repoId) {
+        return getCollectionId("repo_" + repoId);
+    }
+
     /** Ensure a collection exists and return its UUID. */
     public String getOrCreateCollection(String repoId) {
         String name = "repo_" + repoId;
