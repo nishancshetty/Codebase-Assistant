@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import axios from 'axios'
+import api from './api'
 import IngestPanel from './components/IngestPanel'
 import ChatPanel from './components/ChatPanel'
 import EvalPanel from './components/EvalPanel'
@@ -55,7 +55,7 @@ export default function App() {
     let mounted = true
     async function checkHealth() {
       try {
-        await axios.get('/api/health', { timeout: 3000 })
+        await api.get('/api/health', { timeout: 3000 })
         if (mounted) setApiConnected(true)
       } catch {
         if (mounted) setApiConnected(false)

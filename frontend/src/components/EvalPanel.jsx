@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import axios from 'axios'
+import api from '../api'
 import { FlaskEvalIcon } from './Icons'
 
 export default function EvalPanel({ repoId, onEvalCount }) {
@@ -13,7 +13,7 @@ export default function EvalPanel({ repoId, onEvalCount }) {
     setError('')
     setResult(null)
     try {
-      const { data } = await axios.post('/api/evaluate', { repo_id: repoId })
+      const { data } = await api.post('/api/evaluate', { repo_id: repoId })
       setResult(data)
       if (data?.total && onEvalCount) onEvalCount(data.total)
     } catch (e) {

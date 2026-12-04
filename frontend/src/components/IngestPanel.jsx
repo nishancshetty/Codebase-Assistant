@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import axios from 'axios'
+import api from '../api'
 import { GitHubMarkIcon, GitBranchIcon, CheckIcon } from './Icons'
 
 const STATUS_META = {
@@ -46,7 +46,7 @@ export default function IngestPanel({ activeRepo, onIngested }) {
     setStatus({ status: 'cloning' })
 
     try {
-      const { data } = await axios.post('/api/ingest', {
+      const { data } = await api.post('/api/ingest', {
         repo_url: normalizedUrl,
         branch: branch.trim() || 'main',
       })

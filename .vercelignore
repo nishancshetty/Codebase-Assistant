@@ -1,0 +1,6 @@
+backend
+backend-java
+chroma_db
+repos
+.vscode
+*.log

@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import axios from 'axios'
+import api from '../api'
 import CitationCard from './CitationCard'
 import {
   SparkleIcon,
@@ -60,7 +60,7 @@ export default function ChatPanel({ repoId, totalChunks }) {
 
     const start = performance.now()
     try {
-      const { data } = await axios.post('/api/ask', {
+      const { data } = await api.post('/api/ask', {
         repo_id: repoId,
         question: q,
         top_k: 5,
