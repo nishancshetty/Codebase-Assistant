@@ -8,8 +8,11 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -174,20 +177,8 @@ public class EmbedderService {
             ArrayNode inputArr = body.putArray("input");
             texts.forEach(inputArr::add);
 
-            String json = webClient.post()
-                    .uri("https://api.openai.com/v1/embeddings")
-                    .header("Authorization", "Bearer " + openAiKey)
-                    .header("Content-Type", "application/json")
-                    .bodyValue(body.toString())
-                    .retrieve()
-                    .onStatus(status -> status.value() == 429, resp ->
-                            resp.bodyToMono(String.class).map(b ->
-                                    new RuntimeException("429 Too Many Requests: " + b)))
-                    .onStatus(status -> status.is5xxServerError(), resp ->
-                            resp.bodyToMono(String.class).map(b ->
-                                    new RuntimeException(resp.statusCode().value() + " Server Error: " + b)))
-                    .bodyToMono(String.class)
-                    .block();
+            String json = postJson("https://api.openai.com/v1/embeddings",
+                    body.toString(), "Bearer " + openAiKey);
 
             JsonNode root = objectMapper.readTree(json);
             JsonNode data = root.get("data");
@@ -273,16 +264,8 @@ public class EmbedderService {
                 content.putArray("parts").addObject().put("text", text);
             }
 
-            String json = webClient.post()
-                    .uri(geminiBaseUrl + "/models/" + model + ":batchEmbedContents?key=" + geminiApiKey)
-                    .header("Content-Type", "application/json")
-                    .bodyValue(body.toString())
-                    .retrieve()
-                    .onStatus(status -> status.isError(), resp ->
-                            resp.bodyToMono(String.class).defaultIfEmpty("")
-                                    .map(b -> new RuntimeException(resp.statusCode().value() + " Gemini Embed Error: " + b)))
-                    .bodyToMono(String.class)
-                    .block();
+            String json = postJson(geminiBaseUrl + "/models/" + model + ":batchEmbedContents?key=" + geminiApiKey,
+                    body.toString(), null);
 
             JsonNode root = objectMapper.readTree(json);
             JsonNode embeddings = root.get("embeddings");
@@ -302,6 +285,25 @@ public class EmbedderService {
     }
 
     // ── Util ──────────────────────────────────────────────────────────────────
+
+    private String postJson(String url, String jsonBody, String authorizationHeader) {
+        WebClient.RequestBodySpec spec = webClient.post()
+                .uri(url)
+                .contentType(MediaType.APPLICATION_JSON);
+        if (authorizationHeader != null) {
+            spec = spec.header(HttpHeaders.AUTHORIZATION, authorizationHeader);
+        }
+        return spec.bodyValue(jsonBody)
+                .exchangeToMono(clientResp -> {
+                    if (clientResp.statusCode().isError()) {
+                        return clientResp.bodyToMono(String.class).defaultIfEmpty("")
+                                .flatMap(errBody -> Mono.<String>error(new RuntimeException(
+                                        clientResp.statusCode().value() + " Error: " + errBody)));
+                    }
+                    return clientResp.bodyToMono(String.class);
+                })
+                .block();
+    }
 
     private void sleep(long ms) {
         try { Thread.sleep(ms); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }

@@ -28,7 +28,7 @@ public class EvaluationService {
     private final VectorStoreService vectorStore;
     private final ObjectMapper objectMapper;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public EvaluationService(QaService qaService, RepoStateService repoState,
                              VectorStoreService vectorStore, ObjectMapper objectMapper) {
         this.qaService = qaService;
@@ -132,7 +132,6 @@ public class EvaluationService {
         );
     }
 
-    @SuppressWarnings("unchecked")
     private boolean checkAnswer(String answerText, List<?> citations, Map<String, Object> item) {
         String keyword      = ((String) item.getOrDefault("expected_keyword", "")).toLowerCase();
         String expectedFile = (String) item.getOrDefault("expected_file", "");

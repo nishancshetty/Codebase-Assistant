@@ -11,7 +11,6 @@ import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.*;
-import java.util.logging.Logger;
 
 /**
  * IngestionService
@@ -20,8 +19,6 @@ import java.util.logging.Logger;
  */
 @Service
 public class IngestionService {
-
-    private static final Logger log = Logger.getLogger(IngestionService.class.getName());
 
     private static final Set<String> CODE_EXTENSIONS = Set.of(
             ".py",".js",".ts",".jsx",".tsx",".java",".go",
@@ -42,7 +39,7 @@ public class IngestionService {
     @Value("${app.repos.dir:repos}")
     private String reposDir;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public IngestionService(ChunkerService chunker, EmbedderService embedder,
                             VectorStoreService vectorStore, RepoStateService repoState) {
         this.chunker = chunker;

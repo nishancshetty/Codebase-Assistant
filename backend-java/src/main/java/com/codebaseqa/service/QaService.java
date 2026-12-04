@@ -7,10 +7,16 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
 
-import java.util.*;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
@@ -18,14 +24,12 @@ import java.util.stream.Collectors;
  *
  * Retrieval-Augmented Generation:
  *   1. Embed the question
- *   2. Retrieve top-k similar chunks from ChromaDB
+ *   2. Retrieve top-k similar chunks from vector store
  *   3. Send context + question to LLM
  *   4. Return answer + citations
  */
 @Service
 public class QaService {
-
-    private static final java.util.logging.Logger log = java.util.logging.Logger.getLogger(QaService.class.getName());
 
     private final EmbedderService embedder;
     private final VectorStoreService vectorStore;
@@ -167,17 +171,13 @@ public class QaService {
             messages.addObject().put("role", "system").put("content", SYSTEM_PROMPT);
             messages.addObject().put("role", "user").put("content", userMsg);
 
-            String resp = webClient.post()
-                    .uri("https://api.openai.com/v1/chat/completions")
-                    .header("Authorization", "Bearer " + openAiKey)
-                    .header("Content-Type", "application/json")
-                    .bodyValue(body.toString())
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
+            String resp = postJson("https://api.openai.com/v1/chat/completions",
+                    body.toString(), "Bearer " + openAiKey, "OpenAI");
 
             JsonNode root = objectMapper.readTree(resp);
             return root.get("choices").get(0).get("message").get("content").asText();
+        } catch (RuntimeException e) {
+            throw e;
         } catch (Exception e) {
             throw new RuntimeException("OpenAI LLM call failed: " + e.getMessage(), e);
         }
@@ -194,20 +194,13 @@ public class QaService {
             body.put("prompt", prompt);
             body.put("stream", false);
 
-            String resp = webClient.post()
-                    .uri(ollamaBaseUrl + "/api/generate")
-                    .header("Content-Type", "application/json")
-                    .bodyValue(body.toString())
-                    .retrieve()
-                    .onStatus(status -> status.isError(), clientResp ->
-                            clientResp.bodyToMono(String.class).defaultIfEmpty("")
-                                    .map(errBody -> new RuntimeException(
-                                            "Ollama HTTP " + clientResp.statusCode().value() + ": " + errBody)))
-                    .bodyToMono(String.class)
-                    .block();
+            String resp = postJson(ollamaBaseUrl + "/api/generate",
+                    body.toString(), null, "Ollama");
 
             JsonNode root = objectMapper.readTree(resp);
             return root.get("response").asText();
+        } catch (RuntimeException e) {
+            throw e;
         } catch (Exception e) {
             throw new RuntimeException("Ollama LLM call failed: " + e.getMessage(), e);
         }
@@ -231,17 +224,8 @@ public class QaService {
             userContent.putArray("parts").addObject().put("text", userMsg);
             body.putObject("generationConfig").put("temperature", 0.1);
 
-            String resp = webClient.post()
-                    .uri(geminiBaseUrl + "/models/" + geminiModel + ":generateContent?key=" + geminiApiKey)
-                    .header("Content-Type", "application/json")
-                    .bodyValue(body.toString())
-                    .retrieve()
-                    .onStatus(status -> status.isError(), clientResp ->
-                            clientResp.bodyToMono(String.class).defaultIfEmpty("")
-                                    .map(errBody -> new RuntimeException(
-                                            "Gemini HTTP " + clientResp.statusCode().value() + ": " + errBody)))
-                    .bodyToMono(String.class)
-                    .block();
+            String url = geminiBaseUrl + "/models/" + geminiModel + ":generateContent?key=" + geminiApiKey;
+            String resp = postJson(url, body.toString(), null, "Gemini");
 
             JsonNode root = objectMapper.readTree(resp);
             return root.get("candidates").get(0).get("content").get("parts").get(0).get("text").asText();
@@ -252,8 +236,24 @@ public class QaService {
         }
     }
 
-    // helper: Jackson readTree without checked exception in lambda
-    private com.fasterxml.jackson.databind.JsonNode readTree(String json) {
-        try { return objectMapper.readTree(json); } catch (Exception e) { throw new RuntimeException(e); }
+    // ── HTTP Helper (explicit Mono<String> return for clean IDE inference) ────
+
+    private String postJson(String url, String jsonBody, String authorizationHeader, String providerName) {
+        WebClient.RequestBodySpec spec = webClient.post()
+                .uri(url)
+                .contentType(MediaType.APPLICATION_JSON);
+        if (authorizationHeader != null) {
+            spec = spec.header(HttpHeaders.AUTHORIZATION, authorizationHeader);
+        }
+        return spec.bodyValue(jsonBody)
+                .exchangeToMono(clientResp -> {
+                    if (clientResp.statusCode().isError()) {
+                        return clientResp.bodyToMono(String.class).defaultIfEmpty("")
+                                .flatMap(errBody -> Mono.<String>error(new RuntimeException(
+                                        providerName + " LLM call failed (" + clientResp.statusCode().value() + "): " + errBody)));
+                    }
+                    return clientResp.bodyToMono(String.class);
+                })
+                .block();
     }
 }

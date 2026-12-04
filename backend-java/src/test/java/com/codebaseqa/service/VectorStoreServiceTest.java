@@ -55,4 +55,28 @@ class VectorStoreServiceTest {
         assertEquals("Auth.java", hits.get(0).getFile());
         assertTrue(hits.get(0).getScore() > hits.get(1).getScore());
     }
+
+    @Test
+    void autoModeFallsBackToMemoryWhenChromaUnreachable() {
+        VectorStoreService autoStore = new VectorStoreService(new ObjectMapper());
+        ReflectionTestUtils.setField(autoStore, "mode", "auto");
+        ReflectionTestUtils.setField(autoStore, "chromaBaseUrl", "http://127.0.0.1:19999");
+
+        String colId = autoStore.getOrCreateCollection("repoAuto");
+        autoStore.addChunks(colId, List.of(
+                EmbeddedChunk.builder()
+                        .id("c1")
+                        .file("Main.java")
+                        .startLine(1)
+                        .endLine(5)
+                        .content("main()")
+                        .language("java")
+                        .embedding(new float[]{1.0f, 0.0f})
+                        .build()
+        ));
+
+        List<SearchHit> hits = autoStore.query(colId, new float[]{1.0f, 0.0f}, 1);
+        assertEquals(1, hits.size());
+        assertEquals("Main.java", hits.get(0).getFile());
+    }
 }
