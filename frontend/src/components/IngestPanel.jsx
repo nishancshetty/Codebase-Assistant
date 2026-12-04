@@ -1,34 +1,65 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import axios from 'axios'
+import { GitHubMarkIcon, GitBranchIcon, CheckIcon } from './Icons'
 
-const STATUS_LABELS = {
-  cloning:   { label: 'Cloning…',   cls: 'badge-blue',   dot: true },
-  chunking:  { label: 'Chunking…',  cls: 'badge-blue',   dot: true },
-  embedding: { label: 'Embedding…', cls: 'badge-yellow',  dot: true },
-  ready:     { label: 'Ready',      cls: 'badge-green',  dot: false },
-  error:     { label: 'Error',      cls: 'badge-red',    dot: false },
+const STATUS_META = {
+  cloning:   { label: 'Cloning repository…', cls: 'working' },
+  chunking:  { label: 'Chunking source…',    cls: 'working' },
+  embedding: { label: 'Generating vectors…', cls: 'working' },
+  ready:     { label: 'Indexed just now',    cls: 'ready'   },
+  error:     { label: 'Ingestion failed',    cls: 'error'   },
 }
 
-export default function IngestPanel({ onIngested, repoId }) {
-  const [url, setUrl]         = useState('')
-  const [branch, setBranch]   = useState('main')
+function formatAgo(ts) {
+  if (!ts) return 'Indexed'
+  const mins = Math.floor((Date.now() - ts) / 60000)
+  if (mins < 1) return 'Indexed just now'
+  if (mins === 1) return 'Indexed 1m ago'
+  return `Indexed ${mins}m ago`
+}
+
+export default function IngestPanel({ activeRepo, onIngested }) {
+  const [url, setUrl] = useState(activeRepo?.repoUrl || '')
+  const [branch, setBranch] = useState(activeRepo?.branch || 'main')
   const [loading, setLoading] = useState(false)
-  const [status, setStatus]   = useState(null)
-  const [error, setError]     = useState('')
+  const [status, setStatus] = useState(activeRepo ? { status: 'ready', indexedAt: activeRepo.indexedAt } : null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (activeRepo) {
+      setUrl(activeRepo.repoUrl || '')
+      setBranch(activeRepo.branch || 'main')
+      setStatus({ status: 'ready', indexedAt: activeRepo.indexedAt })
+      setError('')
+    }
+  }, [activeRepo?.repoId])
 
   async function handleIngest() {
-    if (!url.trim()) return
+    const trimmed = url.trim()
+    if (!trimmed) return
+    const normalizedUrl = trimmed.startsWith('http://') || trimmed.startsWith('https://')
+      ? trimmed
+      : `https://${trimmed}`
+
     setLoading(true)
     setError('')
     setStatus({ status: 'cloning' })
 
     try {
       const { data } = await axios.post('/api/ingest', {
-        repo_url: url.trim(),
+        repo_url: normalizedUrl,
         branch: branch.trim() || 'main',
       })
-      setStatus({ status: 'ready', total_chunks: data.total_chunks })
-      onIngested(data.repo_id, url.trim())
+      const indexedAt = Date.now()
+      setUrl(normalizedUrl)
+      setStatus({ status: 'ready', indexedAt })
+      onIngested({
+        repoId: data.repo_id,
+        repoUrl: normalizedUrl,
+        branch: branch.trim() || 'main',
+        totalChunks: data.total_chunks,
+        indexedAt,
+      })
     } catch (e) {
       const msg = e?.response?.data?.error || e?.response?.data?.detail || e.message
       setError(msg)
@@ -38,58 +69,89 @@ export default function IngestPanel({ onIngested, repoId }) {
     }
   }
 
-  const badge = status ? STATUS_LABELS[status.status] || STATUS_LABELS.error : null
+  const meta = status ? STATUS_META[status.status] || STATUS_META.error : null
+  const pillText = status?.status === 'ready' ? formatAgo(status.indexedAt) : meta?.label
+  const isAlreadyIndexed = Boolean(activeRepo && activeRepo.repoUrl === url.trim() && status?.status === 'ready')
 
   return (
-    <div className="card">
-      <div className="card-header">
-        <div className="card-step">1</div>
-        <div className="card-title">Connect a Repository</div>
+    <section className="step-card">
+      <div className="step-card-head">
+        <div className="step-title-group">
+          <div className="step-badge">1</div>
+          <div>
+            <div className="step-title">Repository source</div>
+            <div className="step-desc">Connect a public or private GitHub repository.</div>
+          </div>
+        </div>
+
+        {meta && (
+          <span className={`status-pill ${meta.cls}`}>
+            {status.status === 'ready' && <CheckIcon size={13} />}
+            {loading && <span className="spinner dark" />}
+            <span>{pillText}</span>
+          </span>
+        )}
       </div>
 
-      <div className="ingest-row">
-        <div className="input-group">
-          <div className="input-label">GitHub URL</div>
-          <input
-            type="url"
-            placeholder="https://github.com/owner/repo"
-            value={url}
-            onChange={e => setUrl(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && !loading && handleIngest()}
-            disabled={loading}
-          />
-        </div>
-        <div className="input-group ingest-branch">
-          <div className="input-label">Branch</div>
-          <input
-            type="text"
-            placeholder="main"
-            value={branch}
-            onChange={e => setBranch(e.target.value)}
-            disabled={loading}
-          />
-        </div>
-        <button className="btn btn-primary" onClick={handleIngest} disabled={loading || !url.trim()}>
-          {loading ? <span className="spinner" /> : '⚡'}
-          {loading ? 'Ingesting…' : 'Ingest'}
-        </button>
-      </div>
+      <div className="ingest-body">
+        <div className="ingest-grid">
+          <div className="field-col grow">
+            <label className="field-label">GITHUB REPOSITORY</label>
+            <div className="input-box">
+              <span className="input-box-icon">
+                <GitHubMarkIcon size={16} />
+              </span>
+              <input
+                type="url"
+                placeholder="https://github.com/owner/repository"
+                value={url}
+                onChange={e => setUrl(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && !loading && handleIngest()}
+                disabled={loading}
+              />
+            </div>
+          </div>
 
-      {(badge || error) && (
-        <div className="status-row">
-          {badge && (
-            <span className={`badge ${badge.cls}`}>
-              {badge.dot && <span className="badge-dot" />}
-              {badge.label}
-            </span>
-          )}
-          {status?.total_chunks > 0 && (
-            <span className="status-meta">{status.total_chunks.toLocaleString()} chunks indexed</span>
-          )}
-          {repoId && <span className="status-meta">ID: <code>{repoId}</code></span>}
-          {error && <span className="text-error">⚠ {error}</span>}
+          <div className="field-col branch">
+            <label className="field-label">BRANCH</label>
+            <div className="input-box">
+              <span className="input-box-icon">
+                <GitBranchIcon size={15} />
+              </span>
+              <input
+                type="text"
+                placeholder="main"
+                value={branch}
+                onChange={e => setBranch(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && !loading && handleIngest()}
+                disabled={loading}
+              />
+            </div>
+          </div>
+
+          <button
+            className="btn-brand"
+            onClick={handleIngest}
+            disabled={loading || !url.trim()}
+          >
+            {loading ? (
+              <>
+                <span className="spinner" />
+                <span>Indexing…</span>
+              </>
+            ) : isAlreadyIndexed ? (
+              <>
+                <CheckIcon size={15} />
+                <span>Re-index</span>
+              </>
+            ) : (
+              <span>Ingest</span>
+            )}
+          </button>
         </div>
-      )}
-    </div>
+
+        {error && <div className="ingest-error-bar">⚠ {error}</div>}
+      </div>
+    </section>
   )
 }

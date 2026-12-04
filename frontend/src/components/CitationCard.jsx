@@ -1,18 +1,23 @@
-import { useState } from 'react'
+import { FileCodeIcon, ExternalLinkIcon } from './Icons'
 
-export default function CitationCard({ citation }) {
-  const [open, setOpen] = useState(false)
-
+export default function CitationCard({ citation, isOpen, onToggle }) {
   return (
-    <div className="citation-card">
-      <div className={`citation-header ${open ? 'open' : ''}`} onClick={() => setOpen(o => !o)}>
-        <div>
-          <span className="citation-file">{citation.file}</span>
-          <span className="citation-lines">lines {citation.start_line}–{citation.end_line}</span>
-        </div>
-        <span className={`citation-toggle ${open ? 'open' : ''}`}>▼</span>
-      </div>
-      {open && <pre className="citation-snippet">{citation.snippet}</pre>}
-    </div>
+    <button
+      type="button"
+      className={`citation-chip ${isOpen ? 'open' : ''}`}
+      onClick={onToggle}
+      title="Click to inspect source snippet"
+    >
+      <span className="citation-chip-icon">
+        <FileCodeIcon size={13} />
+      </span>
+      <span className="citation-chip-file">{citation.file}</span>
+      <span className="citation-chip-lines">
+        {citation.start_line}–{citation.end_line}
+      </span>
+      <span className="citation-chip-ext">
+        <ExternalLinkIcon size={11} />
+      </span>
+    </button>
   )
 }
