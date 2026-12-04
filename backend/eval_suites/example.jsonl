@@ -1,0 +1,10 @@
+{"question": "Where is the main entry point?", "expected_keyword": "main", "expected_file": ""}
+{"question": "How is configuration loaded?", "expected_keyword": "config", "expected_file": ""}
+{"question": "Where are environment variables read?", "expected_keyword": "env", "expected_file": ""}
+{"question": "How are errors handled?", "expected_keyword": "error", "expected_file": ""}
+{"question": "Where does authentication happen?", "expected_keyword": "auth", "expected_file": ""}
+{"question": "What database is used?", "expected_keyword": "database", "expected_file": ""}
+{"question": "How are API routes defined?", "expected_keyword": "route", "expected_file": ""}
+{"question": "Where is the server started?", "expected_keyword": "server", "expected_file": ""}
+{"question": "How are dependencies imported?", "expected_keyword": "import", "expected_file": ""}
+{"question": "What testing framework is used?", "expected_keyword": "test", "expected_file": ""}
