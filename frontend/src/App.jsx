@@ -55,8 +55,8 @@ export default function App() {
     let mounted = true
     async function checkHealth() {
       try {
-        await api.get('/api/health', { timeout: 3000 })
-        if (mounted) setApiConnected(true)
+        const res = await api.get('/api/health', { timeout: 3000 })
+        if (mounted) setApiConnected(res?.data?.status === 'ok')
       } catch {
         if (mounted) setApiConnected(false)
       }
