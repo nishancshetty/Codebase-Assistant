@@ -65,6 +65,15 @@ public class EmbedderService {
     @Value("${app.ollama.embed-model:mxbai-embed-large}")
     private String ollamaEmbedModel;
 
+    @Value("${app.gemini.api-key:}")
+    private String geminiApiKey;
+
+    @Value("${app.gemini.base-url:https://generativelanguage.googleapis.com/v1beta}")
+    private String geminiBaseUrl;
+
+    @Value("${app.gemini.embed-model:gemini-embedding-001}")
+    private String geminiEmbedModel;
+
     // ── Public API ────────────────────────────────────────────────────────────
 
     /** Embed a list of raw strings → list of float vectors. */
@@ -122,9 +131,13 @@ public class EmbedderService {
         long backoff = INITIAL_BACKOFF_MS;
         for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
             try {
-                return "local".equals(embedProvider)
-                        ? embedBatchOllama(batch)
-                        : embedBatchOpenAi(batch);
+                if ("local".equalsIgnoreCase(embedProvider)) {
+                    return embedBatchOllama(batch);
+                }
+                if ("gemini".equalsIgnoreCase(embedProvider)) {
+                    return embedBatchGemini(batch);
+                }
+                return embedBatchOpenAi(batch);
             } catch (Exception e) {
                 String msg = e.getMessage() != null ? e.getMessage() : "";
                 boolean isQuotaExhausted = msg.contains("credit_balance_exhausted")
@@ -225,6 +238,66 @@ public class EmbedderService {
             return results;
         } catch (Exception e) {
             throw new RuntimeException("Ollama embedding failed: " + e.getMessage(), e);
+        }
+    }
+
+    // ── Gemini ────────────────────────────────────────────────────────────────
+
+    private List<float[]> embedBatchGemini(List<String> texts) {
+        if (geminiApiKey == null || geminiApiKey.isBlank()) {
+            throw new RuntimeException("GEMINI_API_KEY is not set. Create a free key at https://aistudio.google.com/");
+        }
+        try {
+            return callGeminiBatchEmbed(texts, geminiEmbedModel);
+        } catch (RuntimeException e) {
+            // Fallback between gemini-embedding-001 and text-embedding-004 if one is 404
+            String msg = e.getMessage() != null ? e.getMessage() : "";
+            if (msg.contains("404")) {
+                String fallback = "gemini-embedding-001".equals(geminiEmbedModel)
+                        ? "text-embedding-004"
+                        : "gemini-embedding-001";
+                return callGeminiBatchEmbed(texts, fallback);
+            }
+            throw e;
+        }
+    }
+
+    private List<float[]> callGeminiBatchEmbed(List<String> texts, String model) {
+        try {
+            ObjectNode body = objectMapper.createObjectNode();
+            ArrayNode requests = body.putArray("requests");
+            for (String text : texts) {
+                ObjectNode req = requests.addObject();
+                req.put("model", "models/" + model);
+                ObjectNode content = req.putObject("content");
+                content.putArray("parts").addObject().put("text", text);
+            }
+
+            String json = webClient.post()
+                    .uri(geminiBaseUrl + "/models/" + model + ":batchEmbedContents?key=" + geminiApiKey)
+                    .header("Content-Type", "application/json")
+                    .bodyValue(body.toString())
+                    .retrieve()
+                    .onStatus(status -> status.isError(), resp ->
+                            resp.bodyToMono(String.class).defaultIfEmpty("")
+                                    .map(b -> new RuntimeException(resp.statusCode().value() + " Gemini Embed Error: " + b)))
+                    .bodyToMono(String.class)
+                    .block();
+
+            JsonNode root = objectMapper.readTree(json);
+            JsonNode embeddings = root.get("embeddings");
+            List<float[]> results = new ArrayList<>();
+            for (JsonNode item : embeddings) {
+                JsonNode values = item.get("values");
+                float[] vec = new float[values.size()];
+                for (int i = 0; i < values.size(); i++) vec[i] = (float) values.get(i).asDouble();
+                results.add(vec);
+            }
+            return results;
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("Gemini embedding failed: " + e.getMessage(), e);
         }
     }
 

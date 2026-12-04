@@ -1,11 +1,13 @@
 com/codebaseqa/service/RepoStateServiceTest.class
 com/codebaseqa/controller/ApiControllerTest$3.class
 com/codebaseqa/service/EvaluationServiceTest$StubQaService.class
+com/codebaseqa/controller/ApiControllerTest$1.class
+com/codebaseqa/service/ChunkerServiceTest.class
+com/codebaseqa/service/QaServiceTest.class
+com/codebaseqa/service/EmbedderServiceTest.class
 com/codebaseqa/controller/ApiControllerTest.class
+com/codebaseqa/service/VectorStoreServiceTest.class
 com/codebaseqa/service/EvaluationServiceTest.class
 com/codebaseqa/service/QaServiceTest$StubEmbedder.class
 com/codebaseqa/service/QaServiceTest$StubVectorStore.class
 com/codebaseqa/controller/ApiControllerTest$2.class
-com/codebaseqa/controller/ApiControllerTest$1.class
-com/codebaseqa/service/ChunkerServiceTest.class
-com/codebaseqa/service/QaServiceTest.class

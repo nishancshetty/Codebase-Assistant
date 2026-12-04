@@ -58,6 +58,15 @@ public class QaService {
     @Value("${app.ollama.model:llama3}")
     private String ollamaModel;
 
+    @Value("${app.gemini.api-key:}")
+    private String geminiApiKey;
+
+    @Value("${app.gemini.base-url:https://generativelanguage.googleapis.com/v1beta}")
+    private String geminiBaseUrl;
+
+    @Value("${app.gemini.llm-model:gemini-2.5-flash}")
+    private String geminiModel;
+
     private static final String SYSTEM_PROMPT = """
             You are an expert code assistant. Answer questions about the given codebase.
             Use ONLY the provided code context. Be concise and precise.
@@ -80,9 +89,14 @@ public class QaService {
         String context = buildContext(hits);
 
         // 4. Generate answer
-        String answer = "local".equals(llmProvider)
-                ? askOllama(question, context)
-                : askOpenAi(question, context);
+        String answer;
+        if ("local".equalsIgnoreCase(llmProvider)) {
+            answer = askOllama(question, context);
+        } else if ("gemini".equalsIgnoreCase(llmProvider)) {
+            answer = askGemini(question, context);
+        } else {
+            answer = askOpenAi(question, context);
+        }
 
         // 5. Build citation objects
         List<Map<String, Object>> citations = hits.stream().map(h -> {
@@ -196,6 +210,45 @@ public class QaService {
             return root.get("response").asText();
         } catch (Exception e) {
             throw new RuntimeException("Ollama LLM call failed: " + e.getMessage(), e);
+        }
+    }
+
+    // ── Gemini ────────────────────────────────────────────────────────────────
+
+    private String askGemini(String question, String context) {
+        if (geminiApiKey == null || geminiApiKey.isBlank()) {
+            throw new RuntimeException("GEMINI_API_KEY is not set. Create a free key at https://aistudio.google.com/");
+        }
+        try {
+            String userMsg = "CODEBASE CONTEXT:\n" + context + "\n\nQUESTION: " + question;
+
+            ObjectNode body = objectMapper.createObjectNode();
+            ObjectNode sysInst = body.putObject("systemInstruction");
+            sysInst.putArray("parts").addObject().put("text", SYSTEM_PROMPT);
+            ArrayNode contents = body.putArray("contents");
+            ObjectNode userContent = contents.addObject();
+            userContent.put("role", "user");
+            userContent.putArray("parts").addObject().put("text", userMsg);
+            body.putObject("generationConfig").put("temperature", 0.1);
+
+            String resp = webClient.post()
+                    .uri(geminiBaseUrl + "/models/" + geminiModel + ":generateContent?key=" + geminiApiKey)
+                    .header("Content-Type", "application/json")
+                    .bodyValue(body.toString())
+                    .retrieve()
+                    .onStatus(status -> status.isError(), clientResp ->
+                            clientResp.bodyToMono(String.class).defaultIfEmpty("")
+                                    .map(errBody -> new RuntimeException(
+                                            "Gemini HTTP " + clientResp.statusCode().value() + ": " + errBody)))
+                    .bodyToMono(String.class)
+                    .block();
+
+            JsonNode root = objectMapper.readTree(resp);
+            return root.get("candidates").get(0).get("content").get("parts").get(0).get("text").asText();
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("Gemini LLM call failed: " + e.getMessage(), e);
         }
     }
 

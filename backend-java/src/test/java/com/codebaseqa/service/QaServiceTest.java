@@ -69,6 +69,14 @@ class QaServiceTest {
                 os.write(bytes);
             }
         });
+        mockOllama.createContext("/models/gemini-2.5-flash:generateContent", exchange -> {
+            byte[] bytes = responseBody.get().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(statusCode.get(), bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
         mockOllama.start();
 
         embedder = new StubEmbedder(mapper);
@@ -143,6 +151,22 @@ class QaServiceTest {
                 () -> qaService.askQuestion("repo123", "q", 5));
         assertTrue(ex.getMessage().contains("404"));
         assertTrue(ex.getMessage().contains("missing"));
+    }
+
+    @Test
+    void asksGeminiAndReturnsAnswer() {
+        repoState.setStatus("repo123", Map.of("status", "ready", "collection_id", "col-1"));
+        vectorStore.hitsToReturn = List.of();
+        ReflectionTestUtils.setField(qaService, "llmProvider", "gemini");
+        ReflectionTestUtils.setField(qaService, "geminiApiKey", "test-key");
+        ReflectionTestUtils.setField(qaService, "geminiBaseUrl",
+                "http://localhost:" + mockOllama.getAddress().getPort());
+        ReflectionTestUtils.setField(qaService, "geminiModel", "gemini-2.5-flash");
+        statusCode.set(200);
+        responseBody.set("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini answer.\"}]}}]}");
+
+        Map<String, Object> result = qaService.askQuestion("repo123", "Explain", 5);
+        assertEquals("Gemini answer.", result.get("answer"));
     }
 
     @Test

@@ -11,16 +11,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
 
 /**
- * VectorStoreService — wraps ChromaDB HTTP REST API (v2).
- *
- * Run ChromaDB:
- *   pip install chromadb
- *   chroma run --host localhost --port 8001 --path ./chroma_db
+ * VectorStoreService — supports two backends:
+ *   - "chroma" (default): ChromaDB HTTP REST API (v2)
+ *   - "memory": Built-in in-memory cosine similarity store (ideal for Render free tier)
  */
 @Service
 public class VectorStoreService {
@@ -35,6 +33,12 @@ public class VectorStoreService {
     private final ObjectMapper objectMapper;
     private final OkHttpClient http = new OkHttpClient();
 
+    /** In-memory fallback store: collectionId -> (chunkId -> EmbeddedChunk) */
+    private final Map<String, Map<String, EmbeddedChunk>> memoryStore = new ConcurrentHashMap<>();
+
+    @Value("${app.vector-store.mode:chroma}")
+    private String mode;
+
     @Value("${app.chroma.base-url:http://localhost:8001}")
     private String chromaBaseUrl;
 
@@ -43,7 +47,11 @@ public class VectorStoreService {
         this.objectMapper = objectMapper;
     }
 
-    // ── Base path ─────────────────────────────────────────────────────────────
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private boolean isMemoryMode() {
+        return "memory".equalsIgnoreCase(mode);
+    }
 
     private String base() {
         return chromaBaseUrl + "/api/v2/tenants/" + TENANT + "/databases/" + DATABASE;
@@ -53,12 +61,20 @@ public class VectorStoreService {
 
     /** Find an existing collection UUID for this repo, or null if not ingested yet. */
     public String findCollectionId(String repoId) {
-        return getCollectionId("repo_" + repoId);
+        String name = "repo_" + repoId;
+        if (isMemoryMode()) {
+            return memoryStore.containsKey(name) ? name : null;
+        }
+        return getCollectionId(name);
     }
 
     /** Ensure a collection exists and return its UUID. */
     public String getOrCreateCollection(String repoId) {
         String name = "repo_" + repoId;
+        if (isMemoryMode()) {
+            memoryStore.computeIfAbsent(name, k -> new ConcurrentHashMap<>());
+            return name;
+        }
         try {
             String existing = getCollectionId(name);
             if (existing != null) return existing;
@@ -78,6 +94,13 @@ public class VectorStoreService {
 
     /** Upsert chunks into the collection (batched). */
     public void addChunks(String collectionId, List<EmbeddedChunk> chunks) {
+        if (isMemoryMode()) {
+            Map<String, EmbeddedChunk> col = memoryStore.computeIfAbsent(collectionId, k -> new ConcurrentHashMap<>());
+            for (EmbeddedChunk c : chunks) {
+                col.put(c.getId(), c);
+            }
+            return;
+        }
         for (int i = 0; i < chunks.size(); i += BATCH_SIZE) {
             List<EmbeddedChunk> batch = chunks.subList(i, Math.min(i + BATCH_SIZE, chunks.size()));
             upsertBatch(collectionId, batch);
@@ -86,6 +109,9 @@ public class VectorStoreService {
 
     /** Semantic search — returns top-k hits sorted by cosine similarity. */
     public List<SearchHit> query(String collectionId, float[] queryEmbedding, int topK) {
+        if (isMemoryMode()) {
+            return queryMemory(collectionId, queryEmbedding, topK);
+        }
         try {
             ObjectNode body = objectMapper.createObjectNode();
             ArrayNode qEmb = body.putArray("query_embeddings").addArray();
@@ -119,7 +145,41 @@ public class VectorStoreService {
         }
     }
 
-    // ── Internal ──────────────────────────────────────────────────────────────
+    // ── In-memory vector search ───────────────────────────────────────────────
+
+    private List<SearchHit> queryMemory(String collectionId, float[] queryEmbedding, int topK) {
+        Map<String, EmbeddedChunk> col = memoryStore.get(collectionId);
+        if (col == null || col.isEmpty()) return List.of();
+
+        return col.values().stream()
+                .map(c -> {
+                    double sim = cosineSimilarity(queryEmbedding, c.getEmbedding());
+                    return SearchHit.builder()
+                            .content(c.getContent())
+                            .file(c.getFile())
+                            .startLine(c.getStartLine())
+                            .endLine(c.getEndLine())
+                            .score(Math.round(sim * 10000.0) / 10000.0)
+                            .build();
+                })
+                .sorted(Comparator.comparingDouble(SearchHit::getScore).reversed())
+                .limit(Math.max(1, topK))
+                .toList();
+    }
+
+    private static double cosineSimilarity(float[] a, float[] b) {
+        if (a == null || b == null || a.length == 0 || a.length != b.length) return 0.0;
+        double dot = 0.0, normA = 0.0, normB = 0.0;
+        for (int i = 0; i < a.length; i++) {
+            dot += a[i] * b[i];
+            normA += a[i] * a[i];
+            normB += b[i] * b[i];
+        }
+        double denom = Math.sqrt(normA) * Math.sqrt(normB);
+        return denom == 0.0 ? 0.0 : dot / denom;
+    }
+
+    // ── ChromaDB HTTP helpers ─────────────────────────────────────────────────
 
     private String getCollectionId(String name) {
         try {

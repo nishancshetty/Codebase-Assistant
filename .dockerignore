@@ -1,0 +1,11 @@
+.git
+.vscode
+backend
+chroma_db
+repos
+frontend/node_modules
+frontend/dist
+backend-java/target
+backend-java/repos
+*.log
+.DS_Store
