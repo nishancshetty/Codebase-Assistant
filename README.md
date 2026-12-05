@@ -4,13 +4,13 @@
 
 **Paste a GitHub repo, ask questions in plain English, and get answers with exact file and line citations.**
 
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-Vercel-black?style=for-the-badge&logo=vercel)](https://codebase-assistant-lmm7.vercel.app)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Render-46E3B7?style=for-the-badge&logo=render&logoColor=white)](https://codebase-qa-assistant-ugll.onrender.com)
 ![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)
 ![ChromaDB](https://img.shields.io/badge/ChromaDB-Vector%20Store-FF6F00?style=for-the-badge)
 
-[Live Demo](https://codebase-assistant-lmm7.vercel.app) · [Features](#-features) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [Evaluation](#-evaluation-dashboard)
+[Live Demo](https://codebase-qa-assistant-ugll.onrender.com) · [Features](#-features) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [Evaluation](#-evaluation-dashboard)
 
 </div>
 
@@ -162,7 +162,7 @@ Then click **Run Evaluation**.
 | Vector DB | ChromaDB (persistent, local) |
 | LLM | OpenAI GPT-4o-mini or Ollama (llama3) |
 | Frontend | React 18, Vite |
-| Deployment | Vercel (frontend), Render (backend), Docker |
+| Deployment | Render, Docker |
 
 ---
 
@@ -195,8 +195,7 @@ Codebase-Assistant/
 │           ├── CitationCard.jsx # expandable source snippet
 │           └── EvalPanel.jsx    # evaluation dashboard
 ├── Dockerfile
-├── render.yaml
-└── vercel.json
+└── render.yaml
 ```
 
 ---
@@ -222,11 +221,3 @@ Codebase-Assistant/
 If you found this useful, consider giving it a ⭐
 
 </div>
-
-Screenshot setup: create docs/screenshots/ in your repo and rename your files like this:
-
-Your upload	Rename to
-Screenshot 10:52:04 (Assistant home)	assistant.png
-Screenshot 10:54:29 (cited answer)	cited-answer.png
-Screenshot 10:52:12 (Evaluation page)	evaluation.png
-Screenshot 10:55:08 (5/5 passed)	evaluation-results.png
