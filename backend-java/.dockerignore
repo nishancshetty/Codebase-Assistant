@@ -1,4 +1,7 @@
 target/
 repos/
+.env
+.env.local
+*.save
 *.log
 .DS_Store

@@ -51,4 +51,41 @@ class EmbedderServiceTest {
         assertEquals(1, vectors.size());
         assertArrayEquals(new float[]{0.25f, 0.75f}, vectors.get(0), 0.0001f);
     }
+
+    @Test
+    void builtinEmbedderProducesNormalizedCodeVectorsWithoutApiCalls() {
+        EmbedderService builtin = new EmbedderService(WebClient.builder().build(), new ObjectMapper());
+        ReflectionTestUtils.setField(builtin, "embedProvider", "builtin");
+
+        List<float[]> vectors = builtin.embedTexts(List.of(
+                "public void authenticateUser() { verifyJwtToken(); }",
+                "public void connectDatabase() { openPostgresPool(); }",
+                "How does JWT user authentication work?"
+        ));
+        assertEquals(3, vectors.size());
+        assertEquals(512, vectors.get(0).length);
+
+        double simAuth = dot(vectors.get(0), vectors.get(2));
+        double simDb   = dot(vectors.get(1), vectors.get(2));
+        assertTrue(simAuth > simDb, "Auth snippet should score higher than DB snippet for auth query");
+    }
+
+    @Test
+    void placeholderOrGroqKeyFallsBackToBuiltinInsteadOfOpenAi401() {
+        EmbedderService withPlaceholder = new EmbedderService(WebClient.builder().build(), new ObjectMapper());
+        ReflectionTestUtils.setField(withPlaceholder, "embedProvider", "openai");
+        ReflectionTestUtils.setField(withPlaceholder, "openAiKey", "sk-your-openai-api-key-here");
+        assertEquals(512, withPlaceholder.embedTexts(List.of("int x = 1;")).get(0).length);
+
+        EmbedderService withGroqKeyInOpenAi = new EmbedderService(WebClient.builder().build(), new ObjectMapper());
+        ReflectionTestUtils.setField(withGroqKeyInOpenAi, "embedProvider", "auto");
+        ReflectionTestUtils.setField(withGroqKeyInOpenAi, "openAiKey", "gsk_example_key");
+        assertEquals(512, withGroqKeyInOpenAi.embedTexts(List.of("int x = 1;")).get(0).length);
+    }
+
+    private static double dot(float[] a, float[] b) {
+        double s = 0;
+        for (int i = 0; i < a.length; i++) s += a[i] * b[i];
+        return s;
+    }
 }

@@ -77,6 +77,14 @@ class QaServiceTest {
                 os.write(bytes);
             }
         });
+        mockOllama.createContext("/chat/completions", exchange -> {
+            byte[] bytes = responseBody.get().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(statusCode.get(), bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
         mockOllama.start();
 
         embedder = new StubEmbedder(mapper);
@@ -167,6 +175,133 @@ class QaServiceTest {
 
         Map<String, Object> result = qaService.askQuestion("repo123", "Explain", 5);
         assertEquals("Gemini answer.", result.get("answer"));
+    }
+
+    @Test
+    void asksGroqAndReturnsAnswer() {
+        repoState.setStatus("repo123", Map.of("status", "ready", "collection_id", "col-1"));
+        vectorStore.hitsToReturn = List.of();
+        ReflectionTestUtils.setField(qaService, "llmProvider", "groq");
+        ReflectionTestUtils.setField(qaService, "groqApiKey", "gsk_test");
+        ReflectionTestUtils.setField(qaService, "groqBaseUrl",
+                "http://localhost:" + mockOllama.getAddress().getPort());
+        ReflectionTestUtils.setField(qaService, "groqModel", "llama-3.1-8b-instant");
+        statusCode.set(200);
+        responseBody.set("{\"choices\":[{\"message\":{\"content\":\"Groq answer.\"}}]}");
+
+        Map<String, Object> result = qaService.askQuestion("repo123", "Explain", 5);
+        assertEquals("Groq answer.", result.get("answer"));
+    }
+
+    @Test
+    void autoModeRoutesGroqKeyPlacedInOpenAiVarToGroq() {
+        repoState.setStatus("repo123", Map.of("status", "ready", "collection_id", "col-1"));
+        vectorStore.hitsToReturn = List.of();
+        ReflectionTestUtils.setField(qaService, "llmProvider", "auto");
+        ReflectionTestUtils.setField(qaService, "groqApiKey", "");
+        ReflectionTestUtils.setField(qaService, "openAiKey", "gsk_pasted_in_openai_var");
+        ReflectionTestUtils.setField(qaService, "groqBaseUrl",
+                "http://localhost:" + mockOllama.getAddress().getPort());
+        ReflectionTestUtils.setField(qaService, "groqModel", "llama-3.1-8b-instant");
+        statusCode.set(200);
+        responseBody.set("{\"choices\":[{\"message\":{\"content\":\"Groq via OPENAI_API_KEY.\"}}]}");
+
+        Map<String, Object> result = qaService.askQuestion("repo123", "Explain", 5);
+        assertEquals("Groq via OPENAI_API_KEY.", result.get("answer"));
+    }
+
+    @Test
+    void groqFallsBackToDiscoveredModelWhenConfiguredModelNotFound() {
+        mockOllama.createContext("/models", exchange -> {
+            byte[] bytes = "{\"data\":[{\"id\":\"openai/gpt-oss-20b\",\"active\":true}]}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        AtomicInteger calls = new AtomicInteger(0);
+        mockOllama.removeContext("/chat/completions");
+        mockOllama.createContext("/chat/completions", exchange -> {
+            int n = calls.incrementAndGet();
+            int code = (n == 1) ? 404 : 200;
+            String bodyStr = (n == 1)
+                    ? "{\"error\":{\"code\":\"model_not_found\"}}"
+                    : "{\"choices\":[{\"message\":{\"content\":\"Groq fallback model worked.\"}}]}";
+            byte[] bytes = bodyStr.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(code, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+
+        repoState.setStatus("repo123", Map.of("status", "ready", "collection_id", "col-1"));
+        vectorStore.hitsToReturn = List.of();
+        ReflectionTestUtils.setField(qaService, "llmProvider", "groq");
+        ReflectionTestUtils.setField(qaService, "groqApiKey", "gsk_test");
+        ReflectionTestUtils.setField(qaService, "groqBaseUrl",
+                "http://localhost:" + mockOllama.getAddress().getPort());
+        ReflectionTestUtils.setField(qaService, "groqModel", "retired-model");
+
+        Map<String, Object> result = qaService.askQuestion("repo123", "Explain", 5);
+        assertEquals("Groq fallback model worked.", result.get("answer"));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void retriesOnTransient429RateLimitAndSucceeds() {
+        AtomicInteger calls = new AtomicInteger(0);
+        mockOllama.removeContext("/chat/completions");
+        mockOllama.createContext("/chat/completions", exchange -> {
+            int n = calls.incrementAndGet();
+            int code = (n == 1) ? 429 : 200;
+            String bodyStr = (n == 1)
+                    ? "{\"error\":{\"message\":\"Rate limit reached\"}}"
+                    : "{\"choices\":[{\"message\":{\"content\":\"Recovered after 429.\"}}]}";
+            byte[] bytes = bodyStr.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(code, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+
+        repoState.setStatus("repo123", Map.of("status", "ready", "collection_id", "col-1"));
+        vectorStore.hitsToReturn = List.of();
+        ReflectionTestUtils.setField(qaService, "llmProvider", "groq");
+        ReflectionTestUtils.setField(qaService, "groqApiKey", "gsk_test");
+        ReflectionTestUtils.setField(qaService, "groqBaseUrl",
+                "http://localhost:" + mockOllama.getAddress().getPort());
+        ReflectionTestUtils.setField(qaService, "groqModel", "openai/gpt-oss-20b");
+        ReflectionTestUtils.setField(qaService, "rateLimitBackoffMs", 10L);
+
+        Map<String, Object> result = qaService.askQuestion("repo123", "Explain", 5);
+        assertEquals("Recovered after 429.", result.get("answer"));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void autoModeWorksWithZeroApiKeysUsingExtractiveSummary() {
+        repoState.setStatus("repo123", Map.of("status", "ready", "collection_id", "col-1"));
+        vectorStore.hitsToReturn = List.of(
+                SearchHit.builder()
+                        .file("src/Auth.java")
+                        .startLine(12)
+                        .endLine(30)
+                        .content("public boolean authenticate() { return true; }")
+                        .score(0.88)
+                        .build()
+        );
+        ReflectionTestUtils.setField(qaService, "llmProvider", "auto");
+        ReflectionTestUtils.setField(qaService, "groqApiKey", "");
+        ReflectionTestUtils.setField(qaService, "geminiApiKey", "");
+        ReflectionTestUtils.setField(qaService, "openAiKey", "");
+
+        Map<String, Object> result = qaService.askQuestion("repo123", "How does auth work?", 5);
+        String answer = (String) result.get("answer");
+        assertTrue(answer.contains("src/Auth.java"));
+        assertTrue(answer.contains("12–30"));
     }
 
     @Test

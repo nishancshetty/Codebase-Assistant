@@ -8,9 +8,7 @@ services:
     envVars:
       - key: VECTOR_STORE_MODE
         value: memory
-      - key: LLM_PROVIDER
-        value: gemini
       - key: EMBED_PROVIDER
-        value: gemini
-      - key: GEMINI_API_KEY
-        sync: false
+        value: builtin
+      - key: LLM_PROVIDER
+        value: auto

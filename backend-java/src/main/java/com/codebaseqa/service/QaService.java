@@ -53,8 +53,20 @@ public class QaService {
     @Value("${app.openai.api-key:}")
     private String openAiKey;
 
+    @Value("${app.openai.base-url:https://api.openai.com/v1}")
+    private String openAiBaseUrl;
+
     @Value("${app.openai.llm-model:gpt-4o-mini}")
     private String openAiModel;
+
+    @Value("${app.groq.api-key:}")
+    private String groqApiKey;
+
+    @Value("${app.groq.base-url:https://api.groq.com/openai/v1}")
+    private String groqBaseUrl;
+
+    @Value("${app.groq.model:openai/gpt-oss-20b}")
+    private String groqModel;
 
     @Value("${app.ollama.base-url:http://localhost:11434}")
     private String ollamaBaseUrl;
@@ -70,6 +82,11 @@ public class QaService {
 
     @Value("${app.gemini.llm-model:gemini-2.5-flash}")
     private String geminiModel;
+
+    private long rateLimitBackoffMs = 5000;
+    private static final int MAX_CONTEXT_CHUNK_CHARS = 3000;
+    private static final java.util.regex.Pattern RETRY_AFTER_SECONDS =
+            java.util.regex.Pattern.compile("try again in ([0-9]+(?:\\.[0-9]+)?)s");
 
     private static final String SYSTEM_PROMPT = """
             You are an expert code assistant. Answer questions about the given codebase.
@@ -93,14 +110,7 @@ public class QaService {
         String context = buildContext(hits);
 
         // 4. Generate answer
-        String answer;
-        if ("local".equalsIgnoreCase(llmProvider)) {
-            answer = askOllama(question, context);
-        } else if ("gemini".equalsIgnoreCase(llmProvider)) {
-            answer = askGemini(question, context);
-        } else {
-            answer = askOpenAi(question, context);
-        }
+        String answer = generateAnswer(question, context, hits);
 
         // 5. Build citation objects
         List<Map<String, Object>> citations = hits.stream().map(h -> {
@@ -120,6 +130,70 @@ public class QaService {
                 "answer",    answer,
                 "citations", citations
         );
+    }
+
+    private String generateAnswer(String question, String context, List<SearchHit> hits) {
+        String provider = resolveLlmProvider();
+        if ("local".equals(provider)) {
+            return askOllama(question, context);
+        }
+        if ("groq".equals(provider)) {
+            String key = (groqApiKey != null && !groqApiKey.isBlank()) ? groqApiKey : openAiKey;
+            return askGroqWithFallback(question, context, key);
+        }
+        if ("gemini".equals(provider)) {
+            return askGemini(question, context);
+        }
+        if ("openai".equals(provider)) {
+            return askOpenAi(question, context);
+        }
+        return answerExtractive(question, hits);
+    }
+
+    private String resolveLlmProvider() {
+        boolean hasGroq = groqApiKey != null && !groqApiKey.isBlank();
+        boolean openAiIsGroq = openAiKey != null && openAiKey.startsWith("gsk_");
+        boolean validOpenAi = openAiKey != null && !openAiKey.isBlank()
+                && !openAiKey.startsWith("sk-your-") && !openAiIsGroq;
+
+        if (!"auto".equalsIgnoreCase(llmProvider)) {
+            if ("openai".equalsIgnoreCase(llmProvider) && !validOpenAi) {
+                if (hasGroq || openAiIsGroq) return "groq";
+                return "extractive";
+            }
+            return llmProvider.toLowerCase();
+        }
+        if (hasGroq || openAiIsGroq) return "groq";
+        if (geminiApiKey != null && !geminiApiKey.isBlank()) return "gemini";
+        if (validOpenAi) return "openai";
+        return "extractive";
+    }
+
+    private String answerExtractive(String question, List<SearchHit> hits) {
+        if (hits == null || hits.isEmpty()) {
+            return "No matching code chunks were found in the indexed repository for: " + question;
+        }
+        StringBuilder sb = new StringBuilder();
+        SearchHit top = hits.get(0);
+        sb.append("Most relevant implementation found in `")
+          .append(top.getFile())
+          .append("` (lines ").append(top.getStartLine()).append("–").append(top.getEndLine()).append(").\n\n");
+        sb.append("Top matching locations for \"").append(question).append("\":\n");
+        int count = Math.min(3, hits.size());
+        for (int i = 0; i < count; i++) {
+            SearchHit h = hits.get(i);
+            String preview = h.getContent().lines()
+                    .map(String::trim)
+                    .filter(l -> !l.isEmpty())
+                    .limit(3)
+                    .collect(Collectors.joining(" "));
+            if (preview.length() > 160) preview = preview.substring(0, 160) + "...";
+            sb.append("- `").append(h.getFile()).append("` (lines ")
+              .append(h.getStartLine()).append("–").append(h.getEndLine()).append("): ")
+              .append(preview).append("\n");
+        }
+        sb.append("\nClick any citation chip below to inspect the full source snippet.");
+        return sb.toString();
     }
 
     private String resolveCollectionId(String repoId) {
@@ -150,10 +224,14 @@ public class QaService {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < hits.size(); i++) {
             SearchHit h = hits.get(i);
+            String content = h.getContent();
+            if (content.length() > MAX_CONTEXT_CHUNK_CHARS) {
+                content = content.substring(0, MAX_CONTEXT_CHUNK_CHARS) + "\n... [truncated]";
+            }
             sb.append("--- [").append(i + 1).append("] ")
               .append(h.getFile())
               .append(" (lines ").append(h.getStartLine()).append("-").append(h.getEndLine()).append(")\n")
-              .append(h.getContent()).append("\n\n");
+              .append(content).append("\n\n");
         }
         return sb.toString();
     }
@@ -161,25 +239,82 @@ public class QaService {
     // ── OpenAI ────────────────────────────────────────────────────────────────
 
     private String askOpenAi(String question, String context) {
+        return askOpenAiCompatible(question, context, openAiBaseUrl, openAiKey, openAiModel, "OpenAI");
+    }
+
+    private String askGroqWithFallback(String question, String context, String apiKey) {
+        try {
+            return askOpenAiCompatible(question, context, groqBaseUrl, apiKey, groqModel, "Groq");
+        } catch (RuntimeException e) {
+            String msg = e.getMessage() != null ? e.getMessage() : "";
+            if (msg.contains("model_not_found") || msg.contains("model_decommissioned") || msg.contains("(404)")) {
+                String fallbackModel = discoverGroqChatModel(apiKey, groqModel);
+                if (fallbackModel != null) {
+                    return askOpenAiCompatible(question, context, groqBaseUrl, apiKey, fallbackModel, "Groq");
+                }
+            }
+            throw e;
+        }
+    }
+
+    private String discoverGroqChatModel(String apiKey, String failedModel) {
+        try {
+            String resp = webClient.get()
+                    .uri(groqBaseUrl + "/models")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                    .exchangeToMono(clientResp -> {
+                        if (clientResp.statusCode().isError()) {
+                            return Mono.<String>empty();
+                        }
+                        return clientResp.bodyToMono(String.class);
+                    })
+                    .block();
+            if (resp == null || resp.isBlank()) return null;
+
+            JsonNode data = objectMapper.readTree(resp).get("data");
+            if (data == null || !data.isArray()) return null;
+
+            List<String> available = new java.util.ArrayList<>();
+            for (JsonNode m : data) {
+                String id = m.has("id") ? m.get("id").asText() : "";
+                boolean active = !m.has("active") || m.get("active").asBoolean(true);
+                String lower = id.toLowerCase();
+                if (active && !id.isBlank() && !id.equals(failedModel)
+                        && !lower.contains("whisper") && !lower.contains("guard") && !lower.contains("orpheus")) {
+                    available.add(id);
+                }
+            }
+            for (String preferred : List.of("openai/gpt-oss-20b", "llama-3.3-70b-versatile",
+                    "llama-3.1-8b-instant", "openai/gpt-oss-120b", "qwen/qwen3.8-27b")) {
+                if (available.contains(preferred)) return preferred;
+            }
+            return available.isEmpty() ? null : available.get(0);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private String askOpenAiCompatible(String question, String context,
+                                       String baseUrl, String apiKey, String model, String providerName) {
         try {
             String userMsg = "CODEBASE CONTEXT:\n" + context + "\n\nQUESTION: " + question;
 
             ObjectNode body = objectMapper.createObjectNode();
-            body.put("model", openAiModel);
+            body.put("model", model);
             body.put("temperature", 0.1);
             ArrayNode messages = body.putArray("messages");
             messages.addObject().put("role", "system").put("content", SYSTEM_PROMPT);
             messages.addObject().put("role", "user").put("content", userMsg);
 
-            String resp = postJson("https://api.openai.com/v1/chat/completions",
-                    body.toString(), "Bearer " + openAiKey, "OpenAI");
+            String resp = postJsonWithRetry(baseUrl + "/chat/completions",
+                    body.toString(), "Bearer " + apiKey, providerName);
 
             JsonNode root = objectMapper.readTree(resp);
             return root.get("choices").get(0).get("message").get("content").asText();
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
-            throw new RuntimeException("OpenAI LLM call failed: " + e.getMessage(), e);
+            throw new RuntimeException(providerName + " LLM call failed: " + e.getMessage(), e);
         }
     }
 
@@ -237,6 +372,39 @@ public class QaService {
     }
 
     // ── HTTP Helper (explicit Mono<String> return for clean IDE inference) ────
+
+    private String postJsonWithRetry(String url, String jsonBody, String authorizationHeader, String providerName) {
+        long backoff = rateLimitBackoffMs;
+        int maxAttempts = 4;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                return postJson(url, jsonBody, authorizationHeader, providerName);
+            } catch (RuntimeException e) {
+                String msg = e.getMessage() != null ? e.getMessage() : "";
+                boolean isTransient = msg.contains("(429)") || msg.contains("(503)");
+                if (isTransient && attempt < maxAttempts) {
+                    long waitMs = backoff;
+                    if (rateLimitBackoffMs >= 1000) {
+                        java.util.regex.Matcher m = RETRY_AFTER_SECONDS.matcher(msg);
+                        if (m.find()) {
+                            long parsed = (long) Math.ceil(Double.parseDouble(m.group(1)) * 1000.0) + 1000L;
+                            waitMs = Math.min(Math.max(parsed, rateLimitBackoffMs), 20000L);
+                        }
+                    }
+                    try {
+                        Thread.sleep(waitMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw e;
+                    }
+                    backoff *= 2;
+                } else {
+                    throw e;
+                }
+            }
+        }
+        throw new RuntimeException(providerName + " LLM call failed after retries");
+    }
 
     private String postJson(String url, String jsonBody, String authorizationHeader, String providerName) {
         WebClient.RequestBodySpec spec = webClient.post()

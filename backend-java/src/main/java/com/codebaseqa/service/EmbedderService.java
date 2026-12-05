@@ -15,8 +15,13 @@ import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * EmbedderService
@@ -43,6 +48,10 @@ public class EmbedderService {
 
     /** Pause between batches (ms) to avoid bursting the rate limit. */
     private static final long INTER_BATCH_DELAY_MS = 500;
+
+    /** Dimension for built-in hashed code embedding vectors. */
+    private static final int BUILTIN_DIM = 512;
+    private static final Pattern TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9_]+");
 
     private final WebClient webClient;
     private final ObjectMapper objectMapper;
@@ -83,6 +92,11 @@ public class EmbedderService {
     public List<float[]> embedTexts(List<String> texts) {
         if (texts.isEmpty()) return List.of();
 
+        String provider = resolveEmbedProvider();
+        if ("builtin".equals(provider)) {
+            return embedBatchBuiltin(texts);
+        }
+
         List<float[]> all = new ArrayList<>();
         int total = texts.size();
         int batchNum = 0;
@@ -92,7 +106,7 @@ public class EmbedderService {
             batchNum++;
             log.info("Embedding batch " + batchNum + " (" + batch.size() + " texts, " + i + "/" + total + " done)");
 
-            List<float[]> result = embedBatchWithRetry(batch);
+            List<float[]> result = embedBatchWithRetry(batch, provider);
             all.addAll(result);
 
             // small pause between batches to respect rate limits
@@ -110,7 +124,10 @@ public class EmbedderService {
 
     /** Embed chunks and return EmbeddedChunk list. */
     public List<EmbeddedChunk> embedChunks(List<Chunk> chunks) {
-        List<String> texts = chunks.stream().map(Chunk::getContent).toList();
+        boolean includePath = "builtin".equals(resolveEmbedProvider());
+        List<String> texts = chunks.stream()
+                .map(c -> includePath ? (c.getFile() + "\n" + c.getContent()) : c.getContent())
+                .toList();
         List<float[]> vectors = embedTexts(texts);
         List<EmbeddedChunk> result = new ArrayList<>();
         for (int i = 0; i < chunks.size(); i++) {
@@ -130,17 +147,20 @@ public class EmbedderService {
 
     // ── Retry wrapper ─────────────────────────────────────────────────────────
 
-    private List<float[]> embedBatchWithRetry(List<String> batch) {
+    private List<float[]> embedBatchWithRetry(List<String> batch, String provider) {
         long backoff = INITIAL_BACKOFF_MS;
         for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
             try {
-                if ("local".equalsIgnoreCase(embedProvider)) {
+                if ("local".equals(provider)) {
                     return embedBatchOllama(batch);
                 }
-                if ("gemini".equalsIgnoreCase(embedProvider)) {
+                if ("gemini".equals(provider)) {
                     return embedBatchGemini(batch);
                 }
-                return embedBatchOpenAi(batch);
+                if ("openai".equals(provider)) {
+                    return embedBatchOpenAi(batch);
+                }
+                return embedBatchBuiltin(batch);
             } catch (Exception e) {
                 String msg = e.getMessage() != null ? e.getMessage() : "";
                 boolean isQuotaExhausted = msg.contains("credit_balance_exhausted")
@@ -282,6 +302,98 @@ public class EmbedderService {
         } catch (Exception e) {
             throw new RuntimeException("Gemini embedding failed: " + e.getMessage(), e);
         }
+    }
+
+    // ── Built-in Zero-Key Code Embedder (Hashed Sublinear TF + Bigrams) ─────
+
+    private String resolveEmbedProvider() {
+        boolean validOpenAi = openAiKey != null && !openAiKey.isBlank()
+                && !openAiKey.startsWith("sk-your-") && !openAiKey.startsWith("gsk_");
+        if ("auto".equalsIgnoreCase(embedProvider)) {
+            if (geminiApiKey != null && !geminiApiKey.isBlank()) return "gemini";
+            if (validOpenAi) return "openai";
+            return "builtin";
+        }
+        if ("local".equalsIgnoreCase(embedProvider)) return "local";
+        if ("gemini".equalsIgnoreCase(embedProvider)) return "gemini";
+        if ("openai".equalsIgnoreCase(embedProvider)) {
+            return validOpenAi ? "openai" : "builtin";
+        }
+        return "builtin";
+    }
+
+    private List<float[]> embedBatchBuiltin(List<String> texts) {
+        List<float[]> results = new ArrayList<>(texts.size());
+        for (String text : texts) {
+            results.add(hashEmbed(text));
+        }
+        return results;
+    }
+
+    private float[] hashEmbed(String text) {
+        float[] vec = new float[BUILTIN_DIM];
+        if (text == null || text.isBlank()) return vec;
+
+        List<String> tokens = tokenizeCode(text);
+        if (tokens.isEmpty()) return vec;
+
+        Map<String, Double> weights = new HashMap<>();
+        for (int i = 0; i < tokens.size(); i++) {
+            String tok = tokens.get(i);
+            weights.merge(tok, 1.0, Double::sum);
+            if (i + 1 < tokens.size()) {
+                weights.merge(tok + "_" + tokens.get(i + 1), 0.5, Double::sum);
+            }
+        }
+
+        for (Map.Entry<String, Double> entry : weights.entrySet()) {
+            String key = entry.getKey();
+            double tf = 1.0 + Math.log(entry.getValue());
+            int h = fnv1a32(key);
+            int idx = Math.floorMod(h, BUILTIN_DIM);
+            float sign = ((h >>> 31) == 0) ? 1.0f : -1.0f;
+            vec[idx] += sign * (float) tf;
+        }
+
+        double normSq = 0.0;
+        for (float v : vec) normSq += v * v;
+        if (normSq > 0.0) {
+            float invNorm = (float) (1.0 / Math.sqrt(normSq));
+            for (int i = 0; i < vec.length; i++) vec[i] *= invNorm;
+        }
+        return vec;
+    }
+
+    private static List<String> tokenizeCode(String text) {
+        List<String> tokens = new ArrayList<>();
+        Matcher m = TOKEN_PATTERN.matcher(text);
+        while (m.find()) {
+            String raw = m.group();
+            String lower = raw.toLowerCase(Locale.ROOT);
+            if (lower.length() >= 2) {
+                tokens.add(lower);
+            }
+            // Split camelCase / snake_case parts for stronger code identifier matching
+            String[] parts = raw.split("(?<=[a-z0-9])(?=[A-Z])|_");
+            if (parts.length > 1) {
+                for (String p : parts) {
+                    String pl = p.toLowerCase(Locale.ROOT);
+                    if (pl.length() >= 2 && !pl.equals(lower)) {
+                        tokens.add(pl);
+                    }
+                }
+            }
+        }
+        return tokens;
+    }
+
+    private static int fnv1a32(String s) {
+        int hash = 0x811c9dc5;
+        for (int i = 0; i < s.length(); i++) {
+            hash ^= s.charAt(i);
+            hash *= 0x01000193;
+        }
+        return hash;
     }
 
     // ── Util ──────────────────────────────────────────────────────────────────
