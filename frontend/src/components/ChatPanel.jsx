@@ -36,18 +36,34 @@ function splitHeadline(text) {
   return { headline: '', rest: text }
 }
 
-export default function ChatPanel({ repoId, totalChunks }) {
+export default function ChatPanel({ repoId, totalChunks, sectionRef, focusTrigger }) {
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [openCitation, setOpenCitation] = useState(null) // { msgIdx, citIdx }
   const [copiedIdx, setCopiedIdx] = useState(null)
-  const bottomRef = useRef(null)
+  const messagesBoxRef = useRef(null)
+  const askInputRef = useRef(null)
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    if (messages.length > 0 || loading) {
+      const box = messagesBoxRef.current
+      if (box) {
+        box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' })
+      }
+    }
   }, [messages, loading])
+
+  useEffect(() => {
+    if (focusTrigger > 0 && repoId) {
+      sectionRef?.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      const timer = setTimeout(() => {
+        askInputRef.current?.focus({ preventScroll: true })
+      }, 350)
+      return () => clearTimeout(timer)
+    }
+  }, [focusTrigger, repoId])
 
   async function sendMessage(text) {
     const q = (text || input).trim()
@@ -105,7 +121,7 @@ export default function ChatPanel({ repoId, totalChunks }) {
     : 0
 
   return (
-    <section className="step-card">
+    <section ref={sectionRef} className="step-card">
       {/* Header */}
       <div className="step-card-head bordered">
         <div className="step-title-group">
@@ -129,7 +145,7 @@ export default function ChatPanel({ repoId, totalChunks }) {
       {/* Split Body */}
       <div className="qa-split">
         <div className="qa-main">
-          <div className="qa-messages">
+          <div ref={messagesBoxRef} className="qa-messages">
             {messages.length === 0 && !loading && (
               <div className="qa-empty">
                 <div className="qa-empty-badge">
@@ -247,7 +263,6 @@ export default function ChatPanel({ repoId, totalChunks }) {
             )}
 
             {error && <div className="ingest-error-bar">⚠ {error}</div>}
-            <div ref={bottomRef} />
           </div>
 
           {/* Input + Suggested Pills */}
@@ -257,6 +272,7 @@ export default function ChatPanel({ repoId, totalChunks }) {
                 <SearchIcon size={16} />
               </span>
               <input
+                ref={askInputRef}
                 type="text"
                 placeholder={
                   repoId

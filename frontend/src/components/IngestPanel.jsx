@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import api from '../api'
 import { GitHubMarkIcon, GitBranchIcon, CheckIcon } from './Icons'
 
@@ -18,12 +18,19 @@ function formatAgo(ts) {
   return `Indexed ${mins}m ago`
 }
 
-export default function IngestPanel({ activeRepo, onIngested }) {
+export default function IngestPanel({ activeRepo, onIngested, sectionRef, focusOnMount }) {
   const [url, setUrl] = useState(activeRepo?.repoUrl || '')
   const [branch, setBranch] = useState(activeRepo?.branch || 'main')
   const [loading, setLoading] = useState(false)
   const [status, setStatus] = useState(activeRepo ? { status: 'ready', indexedAt: activeRepo.indexedAt } : null)
   const [error, setError] = useState('')
+  const urlInputRef = useRef(null)
+
+  useEffect(() => {
+    if (focusOnMount) {
+      urlInputRef.current?.focus({ preventScroll: true })
+    }
+  }, [focusOnMount])
 
   useEffect(() => {
     if (activeRepo) {
@@ -31,6 +38,8 @@ export default function IngestPanel({ activeRepo, onIngested }) {
       setBranch(activeRepo.branch || 'main')
       setStatus({ status: 'ready', indexedAt: activeRepo.indexedAt })
       setError('')
+    } else {
+      setStatus(null)
     }
   }, [activeRepo?.repoId])
 
@@ -74,7 +83,7 @@ export default function IngestPanel({ activeRepo, onIngested }) {
   const isAlreadyIndexed = Boolean(activeRepo && activeRepo.repoUrl === url.trim() && status?.status === 'ready')
 
   return (
-    <section className="step-card">
+    <section ref={sectionRef} className="step-card">
       <div className="step-card-head">
         <div className="step-title-group">
           <div className="step-badge">1</div>
@@ -102,6 +111,7 @@ export default function IngestPanel({ activeRepo, onIngested }) {
                 <GitHubMarkIcon size={16} />
               </span>
               <input
+                ref={urlInputRef}
                 type="url"
                 placeholder="https://github.com/owner/repository"
                 value={url}

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import api from './api'
 import IngestPanel from './components/IngestPanel'
 import ChatPanel from './components/ChatPanel'
@@ -49,6 +49,30 @@ export default function App() {
   })
 
   const [evalCount, setEvalCount] = useState(5)
+  const [focusChatTick, setFocusChatTick] = useState(0)
+  const ingestSectionRef = useRef(null)
+  const chatSectionRef = useRef(null)
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' })
+  }, [])
+
+  useEffect(() => {
+    if (!activeRepo?.repoId) return
+    let mounted = true
+    api.get(`/api/status/${activeRepo.repoId}`, { timeout: 3000 })
+      .then(res => {
+        if (mounted && res?.data?.status !== 'ready') {
+          setActiveRepo(null)
+        }
+      })
+      .catch(err => {
+        if (mounted && err?.response?.status === 404) {
+          setActiveRepo(null)
+        }
+      })
+    return () => { mounted = false }
+  }, [])
 
   useEffect(() => {
     let mounted = true
@@ -81,11 +105,14 @@ export default function App() {
       }
       return next
     })
+    setTab('chat')
+    setFocusChatTick(t => t + 1)
   }
 
   function selectRepo(repo) {
     setActiveRepo(repo)
     setTab('chat')
+    setFocusChatTick(t => t + 1)
   }
 
   const pageMeta = {
@@ -328,6 +355,8 @@ export default function App() {
               <IngestPanel
                 activeRepo={activeRepo}
                 onIngested={handleIngested}
+                sectionRef={ingestSectionRef}
+                focusOnMount={tab === 'chat' && focusChatTick === 0}
               />
 
               {tab === 'chat' && (
@@ -335,6 +364,8 @@ export default function App() {
                   repoId={activeRepo?.repoId || null}
                   repoUrl={activeRepo?.repoUrl || ''}
                   totalChunks={activeRepo?.totalChunks || 0}
+                  sectionRef={chatSectionRef}
+                  focusTrigger={focusChatTick}
                 />
               )}
 
